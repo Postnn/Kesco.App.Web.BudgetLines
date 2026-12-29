@@ -1,0 +1,85 @@
+@using Microsoft.Data.SqlClient
+
+<MudDialog DefaultFocus="@(Action == BudgetLineAction.Delete ? DefaultFocus.LastChild : DefaultFocus.FirstChild)">
+    <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
+        @if (Action == BudgetLineAction.Delete)
+        {
+            <MudText>Удалить статью «@Row.Name» (код @Row.Id)? Решение о возможности удаления принимает база данных.</MudText>
+        }
+        else
+        {
+            <ClayText @ref="_field" @bind-Value="_name" Options="_options" />
+        }
+        @if (_issue != null)
+        {
+            <ClayAlert Severity="Severity.Warning" Message="@_issue" />
+        }
+    </DialogContent>
+    <DialogActions>
+        <ClayDialogActions OnConfirm="Save" ShowConfirm="@(Action != BudgetLineAction.Delete)"
+                           ConfirmDisabled="@(!Ready)" OnCancel="@(() => Dialog.Cancel())" CancelDisabled="@_busy">
+            <Leading>
+                @if (Action == BudgetLineAction.Delete)
+                {
+                    <ClayToolbarButton Options="_delete" Disabled="@(!Ready)" OnClick="Save" />
+                }
+            </Leading>
+        </ClayDialogActions>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Исходный снимок статьи или родителя для новой записи.</summary>
+    [Parameter, EditorRequired] public BudgetLine Row { get; set; } = null!;
+    /// <summary>Операция меню узла.</summary>
+    [Parameter] public BudgetLineAction Action { get; set; }
+    /// <summary>Проверенная запись и обновление дерева владельца.</summary>
+    [Parameter, EditorRequired] public Func<string, Task> Apply { get; set; } = null!;
+
+    private readonly ClayToolbarButtonOptions _delete = new()
+    {
+        Text = "Удалить", Icon = Icons.Material.Filled.Delete, Variant = Variant.Filled, Color = Color.Error
+    };
+    private readonly ClayTextOptions _options = new() { Label = "Статья бюджета", MaxLength = 50, Required = true };
+    private ClayText? _field;
+    private string? _name, _issue;
+    private bool _busy, _uncertain;
+    private bool Ready => !_busy && !_uncertain && (Action == BudgetLineAction.Delete ||
+        !string.IsNullOrWhiteSpace(_name) && (Action == BudgetLineAction.Create || _name.Trim() != Row.Name.Trim()));
+
+    /// <inheritdoc />
+    protected override void OnInitialized() => _name = Action == BudgetLineAction.Create ? "" : Row.Name;
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && _field != null) await _field.FocusAsync();
+    }
+
+    private async Task Save()
+    {
+        if (!Ready) return;
+        _issue = null;
+        _options.Disabled = _busy = true;
+        try
+        {
+            await Apply(_name ?? "");
+            Dialog.Close(DialogResult.Ok(true));
+        }
+        catch (Exception error) when (error is FormatException or UnauthorizedAccessException) { _issue = error.Message; }
+        catch (SqlException error) when (ClayErrorService.IsPermissionDenied(error)) { }
+        catch (SqlException error)
+        {
+            _uncertain = error.Class >= 20 || error.Number is -2 or 0 or 64 or 233 or 10053 or 10054 or 10060;
+            if (_uncertain) _issue = "Изменение не подтверждено. Закройте диалог и обновите дерево перед повтором.";
+        }
+        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException)
+        {
+            _uncertain = true;
+            _issue = "Изменение не подтверждено. Закройте диалог и обновите дерево перед повтором.";
+        }
+        finally { _options.Disabled = _busy = false; }
+    }
+}

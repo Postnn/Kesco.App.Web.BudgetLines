@@ -176,9 +176,10 @@
         {
             var name = _name.Trim();
             if (name.Length > 50) throw new FormatException("Название должно содержать не более 50 символов.");
-            var target = _parent is int id
+            var target = Entry.Action == BudgetLineAction.Edit && _parent == Row.Parent ? null : _parent is int id
                 ? (await Data.Read(Actor, Entry.RootId, BudgetLineRead.Selected, token, ids: [id])).Single() : null;
-            var change = new BudgetLineChange(Entry.Action, Entry.Action == BudgetLineAction.Create ? null : Row, target, name);
+            var change = new BudgetLineChange(Entry.Action, Entry.Action == BudgetLineAction.Create ? null : Row, target, name)
+            { PreserveParent = Entry.Action == BudgetLineAction.Edit && _parent == Row.Parent };
             token.ThrowIfCancellationRequested();
             submitted = true;
             var saved = await Data.Change(Actor, Entry.RootId, change, token);

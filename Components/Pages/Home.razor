@@ -30,8 +30,8 @@
 else
 {
     <ClaySearchPage Title="Справочник статей бюджета">
-        <ClayTreePanel TreeLabel="Статьи бюджета">
-            <Tree>
+        <section class="clay-tree-panel-pane territorial-search-tree-panel mud-paper mud-elevation-1"
+                 aria-label="Статьи бюджета">
                 @if (_tree != null && _entry != null && _options != null)
                 {
                     <div class="clay-search-toolbar territorial-search-tree-actions">
@@ -69,14 +69,17 @@ else
                                 }
                                 <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text"
                                       @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true"
-                                      @ondblclick="@(() => Run(BudgetLineAction.Edit, id))">@node.Text</span>
-                                @if (!Picker)
+                                      @ondblclick="@(() => !Picker && !_rights.Edit ? Task.CompletedTask : Run(BudgetLineAction.Edit, id))">@node.Text</span>
+                                @if (!Picker && (_rights.Edit || _rights.Create || _rights.Delete))
                                 {
                                     <ClayMenu Icon="@Icons.Material.Filled.MoreVert" Class="clay-tree-node-menu" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft"
                                               Disabled="@(Busy || Unapplied)" OnBeforeOpen="@(() => CheckMenu(id))">
                                         @if (_menuId == id && _tree.Rows.TryGetValue(id, out var row))
                                         {
-                                            <MudMenuItem Icon="@Icons.Material.Filled.OpenInNew" OnClick="@(() => Run(BudgetLineAction.Edit, id))">@(_rights.Edit ? "Редактировать" : "Открыть")</MudMenuItem>
+                                            @if (_rights.Edit)
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Filled.Edit" OnClick="@(() => Run(BudgetLineAction.Edit, id))">Редактировать</MudMenuItem>
+                                            }
                                             @if (_rights.Create)
                                             {
                                                 <MudMenuItem Icon="@Icons.Material.Filled.Add" OnClick="@(() => Run(BudgetLineAction.Create, id))">Добавить дочерний</MudMenuItem>
@@ -105,55 +108,24 @@ else
                         </NodeTemplate>
                     </ClayTreeView>
                 }
-            </Tree>
-            <Details>
-                @if (_entry != null && _tree != null && CurrentUser != null)
-                {
-                    @if (!Picker && _current != null)
+            @if (Picker)
+            {
+                <div class="clay-search-selection">
+                    @if (_entry!.Mode >= 2)
                     {
-                        <CascadingValue Name="EntityFormActions" Value="_empty">
-                            <BudgetLineCard @ref="_card" @key="(_current, _cardGeneration)" Row="_current" Actor="CurrentUser.Id" Entry="_entry" Rights="_rights"
-                                            Embedded="true" Command="Run" Saved="AfterSave" Reload="ReloadCard" Close="ClearCurrent" Locate="Locate" DirtyChanged="UpdateLock" />
-                        </CascadingValue>
+                        <span title="@string.Join(", ", _marks.Select(x => x.Name))">Выбрано: @_marks.Length</span>
+                        @if (_marks.Length > 0)
+                        {
+                            <ClayButton Text="Очистить выбор" Icon="@Icons.Material.Filled.ClearAll" Disabled="Busy"
+                                        OnClick="@(() => { if (!Busy) _marks = []; })" />
+                        }
+                        @if (Conflict) { <span role="alert">Уберите из выбора родителя или потомка.</span> }
                     }
-                    else if (Picker)
-                    {
-                        <div class="d-flex flex-column gap-2 overflow-auto">
-                            @if (_current != null)
-                            {
-                                <MudText>@_current.Name</MudText>
-                                <ClayToolbarButton Options="_open" Disabled="Busy" OnClick="@(() => Run(BudgetLineAction.Edit, _current.Id))" />
-                                @if (_entry.Mode == 1)
-                                {
-                                    <ClayToolbarButton Options="_choose" Disabled="@(!CanChoose(_current.Id))" OnClick="@(() => Choose(_current.Id))" />
-                                }
-                            }
-                            @if (_entry.Mode > 1)
-                            {
-                                <div>Выбрано: @_marks.Length</div>
-                                @foreach (var item in _marks)
-                                {
-                                    <div class="d-flex align-center" @key="item.Id">
-                                        <ClayButton Text="@item.Name" Icon="@Icons.Material.Filled.Close" Disabled="Busy" OnClick="@(() => Toggle(item.Id))" />
-                                    </div>
-                                }
-                                @if (Conflict) { <span role="alert">Уберите из выбора родителя или потомка.</span> }
-                            }
-                            <ClayDialogActions OnConfirm="SendMany" ShowConfirm="@(_entry.Mode > 1)" ConfirmDisabled="@(Busy || Conflict || Unapplied)"
-                                               OnCancel="Close" CancelDisabled="_deliveryPending">
-                                <Leading>
-                                    @if (_marks.Length != 0)
-                                    {
-                                        <ClayToolbarButton Options="_clear" Disabled="Busy" OnClick="@(() => { if (!Busy) _marks = []; })" />
-                                    }
-                                </Leading>
-                            </ClayDialogActions>
-                        </div>
-                    }
-                    else { <MudText>Выберите статью в дереве.</MudText> }
-                }
-            </Details>
-        </ClayTreePanel>
+                    <ClayDialogActions OnConfirm="SendMany" ShowConfirm="@(_entry.Mode >= 2)"
+                                       ConfirmDisabled="@(Busy || Conflict || Unapplied)" OnCancel="Close" CancelDisabled="_deliveryPending" />
+                </div>
+            }
+        </section>
     </ClaySearchPage>
 }
 
@@ -176,11 +148,9 @@ else
     private bool _notifyClose;
     private BranchChoice[] _marks = [];
     private readonly Dictionary<(int, BudgetLineAction), DotNetObjectReference<Owner>> _windows = [];
-    private static readonly RenderFragment _empty = _ => { };
+
     private readonly ClayToolbarButtonOptions _retry = new() { Text = "Повторить уведомление", Icon = Icons.Material.Filled.Refresh };
-    private readonly ClayToolbarButtonOptions _choose = new() { Text = "Выбрать", Icon = Icons.Material.Filled.ArrowBack };
-    private readonly ClayToolbarButtonOptions _open = new() { Text = "Открыть", Icon = Icons.Material.Filled.OpenInNew };
-    private readonly ClayToolbarButtonOptions _clear = new() { Text = "Очистить", Icon = Icons.Material.Filled.ClearAll };
+
     private bool Picker => _entry is { Mode: > 0 };
     private bool CanCreate => !Picker && _rights.Create;
     private bool Locked => _locked || _card?.Modified == true;
@@ -472,6 +442,14 @@ else
         var row = id > 0 ? (await Data.Read(CurrentUser.Id, _entry!.RootId, BudgetLineRead.Selected, ct, ids: [id])).Single() : null;
         if (ct.IsCancellationRequested) return;
         _rights = rights;
+        if (!_standalone && !Picker)
+        {
+            var allowed = action switch { BudgetLineAction.Edit => rights.Edit, BudgetLineAction.Delete => rights.Delete,
+                _ => rights.Create };
+            if (!allowed) throw new UnauthorizedAccessException("Операция недоступна.");
+            await EditDialog(action, row, ct);
+            return;
+        }
         if (action == BudgetLineAction.Delete)
         {
             if (!rights.Delete || row == null) throw new UnauthorizedAccessException("Удаление недоступно.");
@@ -510,6 +488,38 @@ else
         if (!await Windows.OpenAsync(Nav.ToAbsoluteUri(route).AbsoluteUri, "budgetline-" + owner.Value.Key, ct, owner.Value.Key))
             _message = "Браузер заблокировал окно статьи.";
     });
+
+    private async Task EditDialog(BudgetLineAction action, BudgetLine? row, CancellationToken ct)
+    {
+        var id = row?.Id ?? 0;
+        var title = action switch
+        {
+            BudgetLineAction.Create when id > 0 => "Новая дочерняя статья",
+            BudgetLineAction.Create => "Новая статья бюджета",
+            BudgetLineAction.Copy => "Копирование статьи бюджета",
+            BudgetLineAction.Delete => "Удаление статьи бюджета",
+            _ => "Редактирование статьи бюджета"
+        };
+        var dialog = await Dialogs.ShowExAsync<BudgetLineDialog>(title, new DialogParameters
+        {
+            [nameof(BudgetLineDialog.Row)] = row ?? new BudgetLine(),
+            [nameof(BudgetLineDialog.Action)] = action,
+            [nameof(BudgetLineDialog.Apply)] = (Func<string, Task>)(async name =>
+            {
+                var target = action == BudgetLineAction.Create ? row : action == BudgetLineAction.Copy && row!.Parent is int parent
+                    ? (await Data.Read(CurrentUser!.Id, _entry!.RootId, BudgetLineRead.Selected, ct, ids: [parent])).Single() : null;
+                ct.ThrowIfCancellationRequested();
+                await Data.Change(CurrentUser!.Id, _entry!.RootId,
+                    new(action, action == BudgetLineAction.Create ? null : row, target, name.Trim())
+                    { PreserveParent = action == BudgetLineAction.Edit }, ct);
+                if (ct.IsCancellationRequested) return;
+                if (action == BudgetLineAction.Delete && _current?.Id == id) _current = null;
+                ReloadTree();
+            })
+        }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, FullWidth = true, MaxWidth = MaxWidth.Small,
+            BackdropClick = false, CloseOnEscapeKey = false, CloseButton = false });
+        await dialog.Result;
+    }
 
     private Task CopyStructure(int id, bool from) => Guard(async ct =>
     {
