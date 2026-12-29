@@ -8,7 +8,8 @@ namespace Kesco.App.Web.BudgetLines.Services;
 
 /// <summary>Параметры одного окна справочника или карточки статьи бюджета.</summary>
 public sealed record BudgetLineEntry(int Clid, int Id, int Mode, string? Request, bool Items, bool Mvc,
-    int[] Selected, string Search, bool Starts, int? RootId, bool SearchMode, BudgetLineAction Action, int? ParentId)
+    int[] Selected, string Search, bool Starts, int? RootId, bool SearchMode, BudgetLineAction Action, int? ParentId,
+    string? TreeTemplate)
 {
     /// <summary>Сохраняет контекст области при переходе к карточке или дереву.</summary>
     public string Address(string path, string key, int id)
@@ -24,7 +25,7 @@ public sealed record BudgetLineEntry(int Clid, int Id, int Mode, string? Request
     {
         var query = ClayPageQuery.Parse(address, "clid", "id", "parentId", "copyID", "return", "returnFormat",
             "requestId", "returnOrigin", "returnAck", "callbackUrl", "callbackKey", "control", "mvc",
-            "selectedid", "blineroot", "BLinesrchmode", "search", "howSearch");
+            "selectedid", "blineroot", "BLinesrchmode", "BLineTreeTemplate", "_BLineTreeTemplate", "search", "howSearch");
         string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
         static int Number(string? text, int fallback = 0) => int.TryParse(text ?? fallback.ToString(), NumberStyles.None,
             CultureInfo.InvariantCulture, out var id) ? id : throw new FormatException("Неверный код статьи или режим.");
@@ -62,8 +63,11 @@ public sealed record BudgetLineEntry(int Clid, int Id, int Mode, string? Request
             if (action == BudgetLineAction.Create && parentId == null && root.HasValue)
                 throw new FormatException("Создание верхней статьи вне ограниченной ветви недоступно.");
         }
-        return new(Number(Read("clid")), id, mode, request, Read("returnFormat") == "items", mvc, selected,
+        var clid = Number(Read("clid"));
+        var treeTemplate = Read("BLineTreeTemplate") ?? (clid == 0 ? Read("_BLineTreeTemplate") : null);
+        return new(clid, id, mode, request, Read("returnFormat") == "items", mvc, selected,
             Read("search") ?? "", Read("howSearch") == "1", root,
-            searchMode?.Equals("true", StringComparison.OrdinalIgnoreCase) == true || searchMode == "1", action, parentId);
+            searchMode?.Equals("true", StringComparison.OrdinalIgnoreCase) == true || searchMode == "1", action, parentId,
+            treeTemplate);
     }
 }

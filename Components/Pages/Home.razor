@@ -244,7 +244,8 @@ else
                 return;
             }
             var persistent = !entry.RootId.HasValue && ids.Length == 0 && entry.Mode == 0;
-            var state = BudgetLineTree.Parse(persistent ? await Data.State(CurrentUser.Id, entry.Clid, ct) : null);
+            var state = BudgetLineTree.Parse(entry.TreeTemplate ??
+                (persistent ? await Data.State(CurrentUser.Id, entry.Clid, ct) : null));
             if (path.Length != 0)
             {
                 state.ExpandedIds = path.Where(x => x.HasChildren).Select(x => x.Id.ToString()).ToHashSet();
@@ -370,7 +371,9 @@ else
         if (entry.Request != null)
         {
             object value = entry.Items ? BudgetLineResult.Items(ordered) : entry.Mode == 1 ? ids.Single() : ids;
-            sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", ct, entry.Request, value);
+            sent = entry.Items && entry.Mode == 3
+                ? await JS.InvokeAsync<bool>("budgetLineWindow.returnItems", ct, entry.Request, value)
+                : await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", ct, entry.Request, value);
         }
         else if (entry.Mvc)
             sent = await ClayDialogResult.ReturnAsync(JS, Nav, Config,

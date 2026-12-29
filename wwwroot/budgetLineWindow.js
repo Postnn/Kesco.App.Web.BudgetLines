@@ -32,6 +32,29 @@ window.budgetLineWindow = {
             }, { once: true }));
         });
     },
+    returnItems(requestId, value) {
+        const opener = window.opener;
+        if (!opener || opener.closed || !/^[a-f\d]{32}$/i.test(requestId) || !Array.isArray(value)) return false;
+        const query = new Map();
+        for (const [name, item] of new URLSearchParams(location.search)) {
+            const key = name.toLowerCase();
+            if (!['return', 'requestid', 'returnorigin', 'returnack', 'returnformat'].includes(key)) continue;
+            if (query.has(key)) return false;
+            query.set(key, item);
+        }
+        const mode = query.get('return');
+        if (query.get('requestid') !== requestId || query.get('returnformat') !== 'items' ||
+            !['1', '2', '3'].includes(mode) || query.get('returnack') === '1' ||
+            (mode === '1' && value.length !== 1) || (mode === '1' && !Array.isArray(value))) return false;
+        let origin;
+        try { origin = opener.location.origin; }
+        catch (_) { origin = document.referrer ? new URL(document.referrer).origin : null; }
+        if (!origin || origin === 'null' || query.get('returnorigin') !== origin) return false;
+        try {
+            opener.postMessage({ type: 'clay-select-return', requestId, value }, origin);
+            return true;
+        } catch { return false; }
+    },
     finish(value) {
         if (value === null) {
             window.close();
