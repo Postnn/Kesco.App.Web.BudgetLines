@@ -574,8 +574,12 @@ else
         {
             operationTarget = pointer;
             appendAfterEnd = after && !tree.Rows.Values.Any(x => x.Parent == pointer.Parent && x.L > pointer.R);
-            positionL = after ? tree.Rows.Values.Where(x => x.Parent == pointer.Parent && x.L > pointer.R)
-                .OrderBy(x => x.L).Select(x => (int?)x.L).FirstOrDefault() : pointer.L;
+            positionL = after
+                ? row.L < pointer.L && !appendAfterEnd
+                    ? tree.Rows.Values.Where(x => x.Parent == pointer.Parent && x.L > pointer.R)
+                        .OrderBy(x => x.L).Select(x => (int?)x.L).FirstOrDefault()
+                    : pointer.L
+                : pointer.L;
         }
         var editor = _card;
         var version = editor?.Revision;
@@ -583,7 +587,8 @@ else
         {
             var change = new BudgetLineChange(sort ? BudgetLineAction.Reorder : BudgetLineAction.Move, row,
                 sort ? operationTarget : destination, row.Name)
-            { DropTarget = pointer, Anchor = sibling, After = after, AppendAfterEnd = appendAfterEnd, PositionL = positionL };
+            { DropTarget = pointer, Anchor = sibling, After = after, AppendAfterEnd = appendAfterEnd,
+                PositionL = positionL, UseNextPosition = after && row.L < pointer.L && !appendAfterEnd };
             await Data.Change(CurrentUser!.Id, null, change, ct);
             if (!ct.IsCancellationRequested)
             {
