@@ -69,7 +69,7 @@ else
                                 }
                                 <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text"
                                       @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true"
-                                      @ondblclick="@(() => Choose(id))">@node.Text</span>
+                                      @ondblclick="@(() => Run(BudgetLineAction.Edit, id))">@node.Text</span>
                                 @if (!Picker)
                                 {
                                     <ClayMenu Icon="@Icons.Material.Filled.MoreVert" Class="clay-tree-node-menu" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft"
@@ -119,10 +119,14 @@ else
                     else if (Picker)
                     {
                         <div class="d-flex flex-column gap-2 overflow-auto">
-                            @if (_entry.Mode == 1 && _current != null)
+                            @if (_current != null)
                             {
                                 <MudText>@_current.Name</MudText>
-                                <ClayToolbarButton Options="_choose" Disabled="@(!CanChoose(_current.Id))" OnClick="@(() => Choose(_current.Id))" />
+                                <ClayToolbarButton Options="_open" Disabled="Busy" OnClick="@(() => Run(BudgetLineAction.Edit, _current.Id))" />
+                                @if (_entry.Mode == 1)
+                                {
+                                    <ClayToolbarButton Options="_choose" Disabled="@(!CanChoose(_current.Id))" OnClick="@(() => Choose(_current.Id))" />
+                                }
                             }
                             @if (_entry.Mode > 1)
                             {
@@ -175,6 +179,7 @@ else
     private static readonly RenderFragment _empty = _ => { };
     private readonly ClayToolbarButtonOptions _retry = new() { Text = "Повторить уведомление", Icon = Icons.Material.Filled.Refresh };
     private readonly ClayToolbarButtonOptions _choose = new() { Text = "Выбрать", Icon = Icons.Material.Filled.ArrowBack };
+    private readonly ClayToolbarButtonOptions _open = new() { Text = "Открыть", Icon = Icons.Material.Filled.OpenInNew };
     private readonly ClayToolbarButtonOptions _clear = new() { Text = "Очистить", Icon = Icons.Material.Filled.ClearAll };
     private bool Picker => _entry is { Mode: > 0 };
     private bool CanCreate => !Picker && _rights.Create;
@@ -371,7 +376,7 @@ else
         if (entry.Request != null)
         {
             object value = entry.Items ? BudgetLineResult.Items(ordered) : entry.Mode == 1 ? ids.Single() : ids;
-            sent = entry.Items && entry.Mode == 3
+            sent = entry.Mode == 3
                 ? await JS.InvokeAsync<bool>("budgetLineWindow.returnItems", ct, entry.Request, value)
                 : await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", ct, entry.Request, value);
         }
@@ -462,7 +467,7 @@ else
 
     private Task Run(BudgetLineAction action, int id) => Guard(async ct =>
     {
-        if (Picker || Locked || Unapplied || _notifyId != null) return;
+        if (Picker && action != BudgetLineAction.Edit || Locked || Unapplied || _notifyId != null) return;
         var rights = await Data.Rights(CurrentUser!.Id, ct);
         var row = id > 0 ? (await Data.Read(CurrentUser.Id, _entry!.RootId, BudgetLineRead.Selected, ct, ids: [id])).Single() : null;
         if (ct.IsCancellationRequested) return;
@@ -561,12 +566,24 @@ else
             _message = "Положение узлов изменилось. Проверьте обновлённое дерево.";
             return false;
         }
+        if (sort && (pointer.Id == row.Id || !after && pointer.L == row.R || after && pointer.R == row.L)) return false;
+        BudgetLine? operationTarget = destination;
+        var appendAfterEnd = false;
+        int? positionL = null;
+        if (sort)
+        {
+            operationTarget = pointer;
+            appendAfterEnd = after && !tree.Rows.Values.Any(x => x.Parent == pointer.Parent && x.L > pointer.R);
+            positionL = after ? tree.Rows.Values.Where(x => x.Parent == pointer.Parent && x.L > pointer.R)
+                .OrderBy(x => x.L).Select(x => (int?)x.L).FirstOrDefault() : pointer.L;
+        }
         var editor = _card;
         var version = editor?.Revision;
         await Guard(async ct =>
         {
             var change = new BudgetLineChange(sort ? BudgetLineAction.Reorder : BudgetLineAction.Move, row,
-                sort ? sibling : destination, row.Name) { DropTarget = pointer, Anchor = sibling, After = after };
+                sort ? operationTarget : destination, row.Name)
+            { DropTarget = pointer, Anchor = sibling, After = after, AppendAfterEnd = appendAfterEnd, PositionL = positionL };
             await Data.Change(CurrentUser!.Id, null, change, ct);
             if (!ct.IsCancellationRequested)
             {

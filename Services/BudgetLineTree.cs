@@ -40,8 +40,10 @@ internal sealed class BudgetLineTree(BudgetLineDirectory data, int actor, Budget
         if (string.IsNullOrWhiteSpace(state)) return result;
         if (!state.TrimStart().StartsWith('{'))
         {
-            result.ExpandedIds = BranchChoice.Codes(state).Select(x => x.ToString(CultureInfo.InvariantCulture)).ToHashSet();
-            result.SelectedIds = result.ExpandedIds.Count > 0 ? [result.ExpandedIds.Last()] : [];
+            var parts = state.Split('|', 2);
+            result.ExpandedIds = BranchChoice.Codes(parts[0]).Select(x => x.ToString(CultureInfo.InvariantCulture)).ToHashSet();
+            result.SelectedIds = parts.Length == 2
+                ? BranchChoice.Codes(parts[1]).Take(1).Select(x => x.ToString(CultureInfo.InvariantCulture)).ToHashSet() : [];
             return result;
         }
         try
@@ -57,15 +59,20 @@ internal sealed class BudgetLineTree(BudgetLineDirectory data, int actor, Budget
         }
         catch (Exception ex) when (ex is KeyNotFoundException or JsonException or InvalidOperationException)
         {
-            throw new FormatException("Не удалось восстановить состояние дерева.");
+            return new ClayTreeState();
         }
         return result;
     }
 
-    internal static string Encode(ClayTreeState state) => JsonSerializer.Serialize(new
+    internal static string Encode(ClayTreeState state)
     {
-        core = new { open = state.ExpandedIds?.Order().ToArray() ?? [], selected = state.SelectedIds.ToArray() }
-    });
+        var open = state.ExpandedIds?.Select(x => int.TryParse(x, out var id) && id > 0 ? id : 0)
+            .Where(x => x > 0).Distinct().Order().ToList() ?? [];
+        var selected = state.SelectedIds.FirstOrDefault();
+        string Build() => string.Join(',', open) + (selected == null ? "" : "|" + selected);
+        while (Build().Length > 1000 && open.Count > 0) open.RemoveAt(open.Count - 1);
+        return Build();
+    }
 
     private ClayTreeNode Node(BudgetLine row, ClayTreeNode? parent, bool branch = false)
     {

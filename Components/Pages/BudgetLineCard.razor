@@ -189,7 +189,10 @@
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (ex is FormatException or UnauthorizedAccessException) { _issue = ex.Message; }
-        catch (SqlException) { _unknown = submitted; }
+        catch (SqlException ex)
+        {
+            _unknown = submitted && (ex.Class >= 20 || ex.Number is -2 or 0 or 64 or 233 or 10053 or 10054 or 10060);
+        }
         catch (Exception ex) when (ex is InvalidOperationException or JSException)
         { _unknown = submitted; _issue = "Проверьте результат операции перед повтором."; }
         finally { _busy = false; }
