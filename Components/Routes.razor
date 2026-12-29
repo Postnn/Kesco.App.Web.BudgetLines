@@ -1,0 +1,7 @@
+@inject NavigationManager Nav
+<Router AppAssembly="typeof(App).Assembly">
+    <Found Context="routeData">
+        <RouteView @key="Nav.Uri" RouteData="routeData" DefaultLayout="typeof(MainLayout)" />
+        <FocusOnNavigate RouteData="routeData" Selector=".budgetlines-search input" />
+    </Found>
+</Router>

@@ -1,0 +1,671 @@
+@page "/"
+@page "/Search"
+@page "/search.aspx"
+@page "/budgetline.aspx"
+@using Clayzor.Lib.Web.Controls.Components.Tree.State
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider Auth
+@inject IConfiguration Config
+@inject BudgetLineDirectory Data
+@inject IDialogService Dialogs
+@inject ClayFormWindowService Windows
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<NavigationLock ConfirmExternalNavigation="@(_card?.Modified == true)" />
+@if (_message != null) { <ClayAlert Severity="Severity.Warning" Message="@_message" /> }
+@if (_notifyId is int pending)
+{
+    <ClayToolbarButton Options="_retry" OnClick="@(() => AfterSave(pending, _notifyClose))" Disabled="Busy" />
+}
+@if (_standalone)
+{
+    <PageTitle>Статья бюджета</PageTitle>
+    @if (_entry != null && CurrentUser != null && _current != null && _notifyId == null)
+    {
+        <BudgetLineCard @key="(_current, _cardGeneration)" @ref="_card" Row="_current" Actor="CurrentUser.Id" Entry="_entry" Rights="_rights"
+                        Command="Run" Saved="AfterSave" Locate="Locate" Reload="ReloadCard" Close="Close" />
+    }
+}
+else
+{
+    <ClaySearchPage Title="Справочник статей бюджета">
+        <ClayTreePanel TreeLabel="Статьи бюджета">
+            <Tree>
+                @if (_tree != null && _entry != null && _options != null)
+                {
+                    <div class="clay-search-toolbar territorial-search-tree-actions">
+                        <span class="clay-tree-panel-title">Статьи бюджета</span>
+                        <div class="clay-tree-external-toolbar d-flex flex-grow-1 align-center justify-end budgetlines-search"
+                             inert="@Locked" @oninput="Track">
+                            <ClayTreeQuickSearch Tree="_view" />
+                            <ClayButton Text="@(_tree.Starts ? "Начинается с" : "Содержит")" Icon="@(_tree.Starts ? Icons.Material.Filled.FirstPage : Icons.Material.Filled.Search)" OnClick="Switch" />
+                            <MudBadge Content="@(_view?.ActiveFilterCount ?? 0)" Visible="@(_view?.ActiveFilterCount > 0)" Color="Color.Primary" Overlap="true">
+                                <ClayButton Text="@(_view?.FilterTooltip ?? "Фильтр")" Icon="@Icons.Material.Filled.FilterList" OnClick="@(() => _view!.OpenFilterDialogAsync())" />
+                            </MudBadge>
+                            @if (_view?.HasActiveFilter == true)
+                            {
+                                <ClayButton Text="Удалить фильтр" Icon="@Icons.Material.Filled.Close" OnClick="@(() => _view!.ClearFilterAsync())" />
+                            }
+                            @if (CanCreate && !_entry.RootId.HasValue)
+                            {
+                                <ClayButton Text="Создать" Icon="@Icons.Material.Filled.Add" OnClick="@(() => Run(BudgetLineAction.Create, 0))" />
+                            }
+                            <ClayButton Text="Обновить дерево" Icon="@Icons.Material.Filled.Refresh" OnClick="Refresh" />
+                        </div>
+                    </div>
+                    @if (Unapplied) { <div role="status">Нажмите Enter для поиска.</div> }
+                    @if (_tree.Count is int count)
+                    {
+                        <div class="clay-search-summary" role="status">Найдено: @count. @(count > 100 ? "Показаны первые 100. Уточните фильтр." : "")</div>
+                    }
+                    <ClayTreeView @key="_tree" @ref="_view" Options="_options" DataSource="_tree" CustomStateStore="_tree" OnNodeClick="Select">
+                        <NodeTemplate Context="node">
+                            @if (node.RawId is int id)
+                            {
+                                @if (_entry.Mode == 1 && CanChoose(id))
+                                {
+                                    <ClayButton Text="Выбрать статью" Icon="@Icons.Material.Filled.ArrowBack" OnClick="@(() => Choose(id))" />
+                                }
+                                <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text"
+                                      @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true"
+                                      @ondblclick="@(() => Choose(id))">@node.Text</span>
+                                @if (!Picker)
+                                {
+                                    <ClayMenu Icon="@Icons.Material.Filled.MoreVert" Class="clay-tree-node-menu" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft"
+                                              Disabled="@(Busy || Unapplied)" OnBeforeOpen="@(() => CheckMenu(id))">
+                                        @if (_menuId == id && _tree.Rows.TryGetValue(id, out var row))
+                                        {
+                                            <MudMenuItem Icon="@Icons.Material.Filled.OpenInNew" OnClick="@(() => Run(BudgetLineAction.Edit, id))">@(_rights.Edit ? "Редактировать" : "Открыть")</MudMenuItem>
+                                            @if (_rights.Create)
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Filled.Add" OnClick="@(() => Run(BudgetLineAction.Create, id))">Добавить дочерний</MudMenuItem>
+                                                <MudMenuItem Icon="@Icons.Material.Filled.ContentCopy" OnClick="@(() => Run(BudgetLineAction.Copy, id))">Копировать</MudMenuItem>
+                                            }
+                                            @if (_rights.Delete)
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Filled.Delete" OnClick="@(() => Run(BudgetLineAction.Delete, id))">Удалить</MudMenuItem>
+                                            }
+                                            @if (_rights.Create && row.Parent == null && row.R - row.L > 1)
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Filled.CallMade" OnClick="@(() => CopyStructure(id, false))">Копировать в…</MudMenuItem>
+                                            }
+                                            @if (_rights.Create && row.Parent == null && row.R - row.L == 1)
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Filled.CallReceived" OnClick="@(() => CopyStructure(id, true))">Копировать из…</MudMenuItem>
+                                            }
+                                            @if (_rights.Edit && row.Parent == null && row.R - row.L > 1)
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Filled.SortByAlpha" OnClick="@(() => SortChildren(id))">Сортировать прямых потомков</MudMenuItem>
+                                            }
+                                        }
+                                    </ClayMenu>
+                                }
+                            }
+                        </NodeTemplate>
+                    </ClayTreeView>
+                }
+            </Tree>
+            <Details>
+                @if (_entry != null && _tree != null && CurrentUser != null)
+                {
+                    @if (!Picker && _current != null)
+                    {
+                        <CascadingValue Name="EntityFormActions" Value="_empty">
+                            <BudgetLineCard @ref="_card" @key="(_current, _cardGeneration)" Row="_current" Actor="CurrentUser.Id" Entry="_entry" Rights="_rights"
+                                            Embedded="true" Command="Run" Saved="AfterSave" Reload="ReloadCard" Close="ClearCurrent" Locate="Locate" DirtyChanged="UpdateLock" />
+                        </CascadingValue>
+                    }
+                    else if (Picker)
+                    {
+                        <div class="d-flex flex-column gap-2 overflow-auto">
+                            @if (_entry.Mode == 1 && _current != null)
+                            {
+                                <MudText>@_current.Name</MudText>
+                                <ClayToolbarButton Options="_choose" Disabled="@(!CanChoose(_current.Id))" OnClick="@(() => Choose(_current.Id))" />
+                            }
+                            @if (_entry.Mode > 1)
+                            {
+                                <div>Выбрано: @_marks.Length</div>
+                                @foreach (var item in _marks)
+                                {
+                                    <div class="d-flex align-center" @key="item.Id">
+                                        <ClayButton Text="@item.Name" Icon="@Icons.Material.Filled.Close" Disabled="Busy" OnClick="@(() => Toggle(item.Id))" />
+                                    </div>
+                                }
+                                @if (Conflict) { <span role="alert">Уберите из выбора родителя или потомка.</span> }
+                            }
+                            <ClayDialogActions OnConfirm="SendMany" ShowConfirm="@(_entry.Mode > 1)" ConfirmDisabled="@(Busy || Conflict || Unapplied)"
+                                               OnCancel="Close" CancelDisabled="_deliveryPending">
+                                <Leading>
+                                    @if (_marks.Length != 0)
+                                    {
+                                        <ClayToolbarButton Options="_clear" Disabled="Busy" OnClick="@(() => { if (!Busy) _marks = []; })" />
+                                    }
+                                </Leading>
+                            </ClayDialogActions>
+                        </div>
+                    }
+                    else { <MudText>Выберите статью в дереве.</MudText> }
+                }
+            </Details>
+        </ClayTreePanel>
+    </ClaySearchPage>
+}
+
+@code {
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    private Employee? CurrentUser { get; set; }
+    private BudgetLineEntry? _entry;
+    private BudgetLineTree? _tree;
+    private ClayTreeView? _view;
+    private ClayTreeOptions? _options;
+    private BudgetLineCard? _card;
+    private BudgetLine? _current;
+    private BudgetLineRights _rights = new();
+    private CancellationTokenSource _source = new();
+    private string? _address, _message, _initial;
+    private string _input = "";
+    private int _cardGeneration, _inputRevision, _menuId = -1, _selection;
+    private bool _ready, _standalone, _busy, _focus, _locked, _deliveryPending;
+    private int? _notifyId;
+    private bool _notifyClose;
+    private BranchChoice[] _marks = [];
+    private readonly Dictionary<(int, BudgetLineAction), DotNetObjectReference<Owner>> _windows = [];
+    private static readonly RenderFragment _empty = _ => { };
+    private readonly ClayToolbarButtonOptions _retry = new() { Text = "Повторить уведомление", Icon = Icons.Material.Filled.Refresh };
+    private readonly ClayToolbarButtonOptions _choose = new() { Text = "Выбрать", Icon = Icons.Material.Filled.ArrowBack };
+    private readonly ClayToolbarButtonOptions _clear = new() { Text = "Очистить", Icon = Icons.Material.Filled.ClearAll };
+    private bool Picker => _entry is { Mode: > 0 };
+    private bool CanCreate => !Picker && _rights.Create;
+    private bool Locked => _locked || _card?.Modified == true;
+    private bool Busy => _busy || _deliveryPending || _tree?.Loading == true;
+    private bool Conflict => _entry?.Mode == 2 && BranchChoice.Conflict(_marks);
+    private bool Unapplied => _input.Trim() != (_view?.QuickSearchText ?? "");
+    private bool CanChoose(int id) => !Busy && !Unapplied && _tree?.Failed == false && _tree.Rows.GetValueOrDefault(id)?.Match == true;
+    private bool Marked(int id) => _marks.Any(x => x.Id == id);
+    private void Track(ChangeEventArgs args) { _input = args.Value?.ToString() ?? ""; _inputRevision++; UpdateLock(_locked); }
+
+    /// <inheritdoc />
+    protected override Task OnParametersSetAsync() => _ready && _address != Nav.Uri ? Load() : Task.CompletedTask;
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) { _ready = true; await Load(); await InvokeAsync(StateHasChanged); }
+        else if (_focus && _view != null)
+        {
+            _focus = false;
+            if (!string.IsNullOrEmpty(_initial)) await _view.QuickSearchAsync(_initial);
+            _initial = null;
+            await InvokeAsync(StateHasChanged);
+            await JS.InvokeAsync<bool>("clayGridInline.focusFirst", ".budgetlines-search input");
+        }
+    }
+
+    private async Task Load()
+    {
+        _source.Cancel();
+        _source.Dispose();
+        _source = new();
+        _cardGeneration++;
+        var ct = _source.Token;
+        _address = Nav.Uri;
+        _deliveryPending = false;
+        _notifyId = null;
+        _standalone = new Uri(_address).AbsolutePath.TrimEnd('/').Split('/').Last().Equals("budgetline.aspx", StringComparison.OrdinalIgnoreCase);
+        _entry = null; _tree = null; _current = null; _options = null; _view = null; _card = null;
+        _marks = []; _message = null; _busy = false; _locked = false; _menuId = -1;
+        await Release();
+        try
+        {
+            var entry = BudgetLineEntry.Parse(new Uri(_address), Config, _standalone);
+            CurrentUser ??= await Employee.GetCurrentWithRolesAsync(Users,
+                (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name, ct);
+            if (CurrentUser is not { Id: > 0 }) throw new UnauthorizedAccessException("Не удалось определить сотрудника.");
+            var rights = await Data.Rights(CurrentUser.Id, ct);
+            var ids = entry.Selected.Append(entry.Id).Where(x => x > 0).Distinct().ToArray();
+            if (_standalone && entry.ParentId is > 0) ids = [entry.ParentId.Value];
+            var path = ids.Length == 0 ? [] : await Data.Read(CurrentUser.Id, entry.RootId, BudgetLineRead.Path, ct, ids: ids);
+            if (ct.IsCancellationRequested) return;
+            _rights = rights;
+            _current = path.SingleOrDefault(x => x.Id == entry.Id);
+            if (_standalone)
+            {
+                if (entry.Action == BudgetLineAction.Edit && _current == null)
+                    throw new FormatException("Статья недоступна или не существует.");
+                if (entry.Action != BudgetLineAction.Edit && !rights.Create)
+                    throw new UnauthorizedAccessException("Нет права добавлять статьи бюджета.");
+                if (entry.Action == BudgetLineAction.Create)
+                    _current = new() { Parent = entry.ParentId, VisibleParent = entry.ParentId };
+                else if (entry.Action == BudgetLineAction.Copy && _current == null)
+                    throw new FormatException("Исходная статья недоступна.");
+                _entry = entry;
+                return;
+            }
+            var persistent = !entry.RootId.HasValue && ids.Length == 0 && entry.Mode == 0;
+            var state = BudgetLineTree.Parse(persistent ? await Data.State(CurrentUser.Id, entry.Clid, ct) : null);
+            if (path.Length != 0)
+            {
+                state.ExpandedIds = path.Where(x => x.HasChildren).Select(x => x.Id.ToString()).ToHashSet();
+                if (entry.Id > 0) state.SelectedIds = [entry.Id.ToString()];
+            }
+            if (_current == null && int.TryParse(state.SelectedIds.FirstOrDefault(), out var savedId) && savedId > 0)
+            {
+                try { _current = (await Data.Read(CurrentUser.Id, entry.RootId, BudgetLineRead.Selected, ct, ids: [savedId])).Single(); }
+                catch (FormatException) { state.SelectedIds.Clear(); }
+            }
+            if (ct.IsCancellationRequested) return;
+            _entry = entry;
+            _marks = entry.Mode > 1 ? entry.Selected.Select(id => path.Single(x => x.Id == id).Choice).ToArray() : [];
+            _input = _initial = entry.Search;
+            var owner = new BudgetLineTree(Data, CurrentUser.Id, entry, state, () => ct.IsCancellationRequested ? null : _view?.ExpandedIds,
+                () => _view?.QuickSearchText ?? "", () => ct.IsCancellationRequested ? Task.CompletedTask : InvokeAsync(() =>
+                {
+                    if (_view?.QuickSearchText == "" && _initial == null) _input = "";
+                    if (_entry?.Mode == 1 && _current != null && _tree?.Rows.GetValueOrDefault(_current.Id) is { } updated) _current = updated;
+                    UpdateLock(_locked);
+                }), ct, Config.GetValue<bool>("BudgetLines:ReadOnlySettings"));
+            _tree = owner;
+            _options = new()
+            {
+                SelectionMode = entry.Mode > 1 ? ClayTreeSelectionMode.Multiple : ClayTreeSelectionMode.Single,
+                IsChecked = node => node.RawId is int id && Marked(id),
+                ToggleCheckedAsync = node => node.RawId is int id && ReferenceEquals(owner, _tree) ? Toggle(id) : Task.CompletedTask,
+                TreeId = $"budgetlines-{CurrentUser.Id}-{entry.Clid}-{entry.RootId}", SelectSql = "BudgetLines",
+                HierarchyMode = ClayTreeHierarchyMode.NestedSet,
+                Schema = new() { IdColumn = "Id", TextColumn = "QuickText", ParentColumn = "VisibleParent", LeftColumn = "L", RightColumn = "R" },
+                AccessibleLabel = "Статьи бюджета", ShowLines = true, OrderBy = "L", PersistExpandedState = true,
+                EmptyText = "Статьи бюджета не найдены.", MaxFilterRecords = 100, ShowFilterToolbar = false,
+                FilterColumns = [new() { SqlName = "Id", DisplayName = "Код статьи", ColumnType = ColumnType.Number },
+                    new() { SqlName = "Name", DisplayName = "Статья бюджета", ColumnType = ColumnType.Text }],
+                ReparentNodeAsync = (node, parent) => Move(owner, node, parent?.RawId as int?, false),
+                ReorderRelativeAsync = (node, target, anchor, after) => Move(owner, node, anchor.RawId as int?, true, target, anchor, after)
+            };
+            UpdateLock(false);
+            _focus = true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (SqlException) { }
+        catch (Exception ex) when (ex is FormatException or UnauthorizedAccessException)
+        { if (!ct.IsCancellationRequested) _message = ex.Message; }
+    }
+
+    private void UpdateLock(bool value)
+    {
+        _locked = value;
+        if (_options != null) _options.EnableDragDrop = !Picker && _rights.Edit && !_entry!.RootId.HasValue && !_locked &&
+            _tree?.Failed == false && _tree.Count == null && !Unapplied;
+        StateHasChanged();
+    }
+
+    private async Task Guard(Func<CancellationToken, Task> work)
+    {
+        if (Busy || _source.IsCancellationRequested || _address != Nav.Uri) return;
+        var ct = _source.Token;
+        _busy = true; _message = null;
+        try { await work(ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (SqlException) { }
+        catch (Exception ex) when (ex is FormatException or UnauthorizedAccessException or JSException or InvalidOperationException)
+        { if (!ct.IsCancellationRequested) _message = ex is JSException ? "Нет связи с окном." : ex.Message; }
+        finally { if (!ct.IsCancellationRequested) { _busy = false; await InvokeAsync(StateHasChanged); } }
+    }
+
+    private Task Select(ClayTreeNode node) => Guard(async ct =>
+    {
+        if (node.RawId is not int id || Unapplied || _tree == null || _current?.Id == id) return;
+        if (_card != null && !await _card.Leave())
+        {
+            if (_current != null && _view?.FindById(_current.Id.ToString()) is { } old) await _view.SelectNodeAsync(old);
+            return;
+        }
+        if (ct.IsCancellationRequested) return;
+        _current = (!Picker || _tree.Rows.GetValueOrDefault(id)?.Match == true) ? _tree.Rows.GetValueOrDefault(id) : null;
+        _card = null; _selection++; UpdateLock(false);
+    });
+
+    private Task Toggle(int id)
+    {
+        if (_entry?.Mode < 2 || Busy || Unapplied) return Task.CompletedTask;
+        return Marked(id) || CanChoose(id) ? ChangeMark(id) : Task.CompletedTask;
+    }
+
+    private Task ChangeMark(int id) => Guard(async ct =>
+    {
+        if (Marked(id)) _marks = _marks.Where(x => x.Id != id).ToArray();
+        else
+        {
+            var revision = _inputRevision;
+            var owner = _tree!;
+            var displayed = owner.Rows[id];
+            if (!await owner.StillMatches(id, ct)) throw new FormatException("Статья больше не соответствует фильтру. Обновите дерево.");
+            var snapshot = await Data.Read(CurrentUser!.Id, _entry!.RootId, BudgetLineRead.Selected, ct,
+                ids: [.. _marks.Select(x => x.Id), id]);
+            if (ct.IsCancellationRequested || owner != _tree || revision != _inputRevision || Unapplied) return;
+            _marks = BranchChoice.ToggleSnapshot(_marks, id, snapshot.Select(x => x.Choice), _entry.Mode == 3,
+                displayed.L, displayed.R);
+        }
+    });
+
+    private Task Choose(int id) => _entry?.Mode == 1 && CanChoose(id) ? Deliver([_tree!.Rows[id].Choice]) : Task.CompletedTask;
+    private Task SendMany() => _entry?.Mode > 1 && !Conflict ? Deliver(_marks) : Task.CompletedTask;
+    private Task Deliver(BranchChoice[] rows) => Guard(async ct =>
+    {
+        if (!Picker || Unapplied || _tree?.Failed == true) return;
+        var entry = _entry!;
+        var revision = _inputRevision;
+        var tree = _tree;
+        var generation = tree?.Revision;
+        await Data.Rights(CurrentUser!.Id, ct);
+        var ordered = rows.OrderBy(x => x.Id).ToArray();
+        var ids = ordered.Select(x => x.Id).ToArray();
+        if (entry.Mode == 1 && tree != null && !await tree.StillMatches(ids.Single(), ct))
+            throw new FormatException("Статья больше не соответствует фильтру. Обновите дерево.");
+        var fresh = ids.Length == 0 ? [] : await Data.Read(CurrentUser.Id, entry.RootId, BudgetLineRead.Selected, ct, ids: ids);
+        if (ct.IsCancellationRequested || revision != _inputRevision || generation != tree?.Revision || Unapplied) return;
+        if (!ordered.SequenceEqual(fresh.OrderBy(x => x.Id).Select(x => x.Choice)) || entry.Mode == 2 && BranchChoice.Conflict(ordered))
+            throw new FormatException("Выбор изменился. Обновите дерево и проверьте отметки.");
+        bool sent;
+        if (entry.Request != null)
+        {
+            object value = entry.Items ? BudgetLineResult.Items(ordered) : entry.Mode == 1 ? ids.Single() : ids;
+            sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", ct, entry.Request, value);
+        }
+        else if (entry.Mvc)
+            sent = await ClayDialogResult.ReturnAsync(JS, Nav, Config,
+                BudgetLineResult.Items(ordered).Select(x => new { value = x.value.ToString(), x.label }).ToArray(), entry.Mode > 1);
+        else sent = await JS.InvokeAsync<bool>("budgetLineWindow.finish", ct, BudgetLineResult.Legacy(ordered));
+        if (!ct.IsCancellationRequested && !sent) _message = "Нет подтверждения от исходного окна. Повторите отправку того же выбора.";
+    });
+
+    private async Task Close()
+    {
+        if (_busy || _deliveryPending) return;
+        if (Picker && _entry!.Mvc) await ClayDialogResult.ReturnAsync(JS, Nav, Config, 0, _entry.Mode > 1);
+        else if (Picker && _entry!.Request == null) await JS.InvokeAsync<bool>("budgetLineWindow.finish", (object?)null);
+        else await JS.InvokeVoidAsync("budgetLineWindow.close");
+    }
+
+    private Task ClearCurrent() { _current = null; _card = null; UpdateLock(false); return Task.CompletedTask; }
+    private void ReloadTree()
+    {
+        if (_options == null) return;
+        if (_tree != null && _view != null && _tree.Count == null)
+            _tree.Remember(_view.ExpandedIds, _current?.Id);
+        _options.RootId = ++_selection;
+        UpdateLock(false);
+    }
+
+    private Task Refresh() => Guard(async ct =>
+    {
+        if (_standalone) { await Load(); await InvokeAsync(StateHasChanged); return; }
+        if (_card?.Modified == true) return;
+        await ReadCurrent(ct, _card, _card?.Revision);
+    });
+
+    private Task ReloadCard() => Refresh();
+    private async Task ReadCurrent(CancellationToken ct, BudgetLineCard? owner, int? revision)
+    {
+        var access = await Data.Rights(CurrentUser!.Id, ct);
+        if (ct.IsCancellationRequested || owner != _card || revision != owner?.Revision) return;
+        _rights = access;
+        if (_entry?.Mode > 1 && _marks.Length > 0)
+        {
+            var marks = await Data.Read(CurrentUser.Id, _entry.RootId, BudgetLineRead.Selected, ct, ids: _marks.Select(x => x.Id).ToArray());
+            if (ct.IsCancellationRequested) return;
+            var fresh = _marks.Select(x => marks.Single(y => x.Id == y.Id).Choice).ToArray();
+            if (!_marks.SequenceEqual(fresh)) _message = "Данные выбора изменились. Проверьте подписи.";
+            _marks = fresh;
+        }
+        if (_current != null)
+        {
+            BudgetLine[] rows;
+            try { rows = await Data.Read(CurrentUser.Id, _entry!.RootId, BudgetLineRead.Selected, ct, ids: [_current.Id]); }
+            catch (FormatException) when (!ct.IsCancellationRequested && revision == owner?.Revision && owner == _card)
+            {
+                _current = null; _card = null; ReloadTree(); _message = "Статья недоступна. Дерево обновлено."; return;
+            }
+            if (ct.IsCancellationRequested || owner != _card || revision != owner?.Revision)
+            {
+                if (!ct.IsCancellationRequested) _message = "Данные обновились в другом окне. Текущий ввод сохранён.";
+                return;
+            }
+            _current = rows.Single();
+            _cardGeneration++;
+        }
+        ReloadTree();
+    }
+
+    private void Switch()
+    {
+        if (Busy || Locked || _tree == null) return;
+        _tree.Starts = !_tree.Starts;
+        ReloadTree();
+    }
+
+    private async Task CheckMenu(int id)
+    {
+        _menuId = -1;
+        await Guard(async ct =>
+        {
+            var rights = await Data.Rights(CurrentUser!.Id, ct);
+            await Data.Read(CurrentUser.Id, _entry!.RootId, BudgetLineRead.Selected, ct, ids: [id]);
+            if (ct.IsCancellationRequested) return;
+            _rights = rights;
+            _menuId = id;
+        });
+    }
+
+    private Task Run(BudgetLineAction action, int id) => Guard(async ct =>
+    {
+        if (Picker || Locked || Unapplied || _notifyId != null) return;
+        var rights = await Data.Rights(CurrentUser!.Id, ct);
+        var row = id > 0 ? (await Data.Read(CurrentUser.Id, _entry!.RootId, BudgetLineRead.Selected, ct, ids: [id])).Single() : null;
+        if (ct.IsCancellationRequested) return;
+        _rights = rights;
+        if (action == BudgetLineAction.Delete)
+        {
+            if (!rights.Delete || row == null) throw new UnauthorizedAccessException("Удаление недоступно.");
+            var prompt = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление статьи", new DialogParameters
+            {
+                [nameof(ConfirmDialog.Title)] = "Удалить статью бюджета?",
+                [nameof(ConfirmDialog.Message)] = $"Удалить «{row.Name}»? Решение о возможности удаления принимает база данных.",
+                [nameof(ConfirmDialog.ConfirmText)] = "Удалить"
+            }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            if (await prompt.Result is not { Canceled: false, Data: true } || ct.IsCancellationRequested || Locked) return;
+            await Data.Change(CurrentUser.Id, _entry!.RootId, new(action, row, null, row.Name), ct);
+            if (!ct.IsCancellationRequested)
+            {
+                if (_current?.Id == id) await ClearCurrent();
+                ReloadTree();
+            }
+            return;
+        }
+        if (action == BudgetLineAction.Create && id == 0 && _entry!.RootId.HasValue)
+            throw new FormatException("Добавление вне области недоступно.");
+        if (action != BudgetLineAction.Edit && !CanCreate) throw new UnauthorizedAccessException("Создание недоступно.");
+        var arg = action switch { BudgetLineAction.Create => id == 0 ? "id" : "parentId", BudgetLineAction.Copy => "copyID", _ => "id" };
+        var route = _entry!.Address("budgetline.aspx", arg, id);
+        if (_standalone)
+        {
+            Nav.NavigateTo(Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+                { ["id"] = null, ["parentId"] = null, ["copyID"] = null, [arg] = id }));
+            return;
+        }
+        if (!_windows.TryGetValue((id, action), out var owner))
+        {
+            owner = DotNetObjectReference.Create(new Owner(this, ct));
+            _windows.Add((id, action), owner);
+            await JS.InvokeVoidAsync("clayFormWindow.registerRefresh", ct, owner.Value.Key, owner);
+        }
+        if (!await Windows.OpenAsync(Nav.ToAbsoluteUri(route).AbsoluteUri, "budgetline-" + owner.Value.Key, ct, owner.Value.Key))
+            _message = "Браузер заблокировал окно статьи.";
+    });
+
+    private Task CopyStructure(int id, bool from) => Guard(async ct =>
+    {
+        if (Picker || Locked || _entry!.RootId.HasValue) return;
+        var row = (await Data.Read(CurrentUser!.Id, null, BudgetLineRead.Selected, ct, ids: [id])).Single();
+        var roots = await Data.Read(CurrentUser.Id, null, BudgetLineRead.Level, ct);
+        var candidates = roots.Where(x => x.Id != id && x.Parent == null &&
+            (from ? x.R - x.L > 1 : x.R - x.L == 1)).ToArray();
+        if (candidates.Length == 0) throw new FormatException("Нет подходящего корня для копирования.");
+        var dialog = await Dialogs.ShowExAsync<BudgetLineCopyDialog>("Копирование структуры", new DialogParameters
+        {
+            [nameof(BudgetLineCopyDialog.Rows)] = candidates,
+            [nameof(BudgetLineCopyDialog.Title)] = from ? $"Источник для пустого корня «{row.Name}»" : $"Пустой корень назначения для «{row.Name}»"
+        }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        if (await dialog.Result is not { Canceled: false, Data: int otherId }) return;
+        var pair = await Data.Read(CurrentUser.Id, null, BudgetLineRead.Selected, ct, ids: [id, otherId]);
+        var current = pair.Single(x => x.Id == id);
+        var other = pair.Single(x => x.Id == otherId);
+        var source = from ? other : current;
+        var target = from ? current : other;
+        if (!current.Same(row) || source.Parent != null || target.Parent != null || source.R - source.L <= 1 || target.R - target.L != 1)
+            throw new FormatException("Источник или назначение изменилось. Повторите команду.");
+        var confirm = await Dialogs.ShowExAsync<ConfirmDialog>("Копирование структуры", new DialogParameters
+        {
+            [nameof(ConfirmDialog.Message)] = $"Скопировать всех потомков из «{source.Name}» в «{target.Name}»?"
+        }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        if (await confirm.Result is not { Canceled: false, Data: true }) return;
+        var snapshot = await Data.Read(CurrentUser.Id, null, BudgetLineRead.Branch, ct, source.Id);
+        await Data.CopyDescendants(CurrentUser.Id, source, target, snapshot, ct);
+        if (!ct.IsCancellationRequested) ReloadTree();
+    });
+
+    private Task SortChildren(int id) => Guard(async ct =>
+    {
+        if (Picker || Locked) return;
+        var root = (await Data.Read(CurrentUser!.Id, null, BudgetLineRead.Selected, ct, ids: [id])).Single();
+        await Data.SortChildren(CurrentUser.Id, root, ct);
+        if (!ct.IsCancellationRequested) ReloadTree();
+    });
+
+    private async Task<bool> Move(BudgetLineTree tree, ClayTreeNode node, int? target, bool sort,
+        ClayTreeNode? drop = null, ClayTreeNode? anchor = null, bool after = false)
+    {
+        if (tree != _tree || Picker || Locked || Busy || Unapplied || !_options!.EnableDragDrop ||
+            tree.Count != null || node.RawId is not int id || !tree.Rows.TryGetValue(id, out var row) ||
+            target > 0 && !tree.Rows.ContainsKey(target.Value)) return false;
+        var destination = target.HasValue ? tree.Rows.GetValueOrDefault(target.Value) : null;
+        var pointer = drop?.RawId is int key ? tree.Rows.GetValueOrDefault(key) : null;
+        var sibling = anchor?.RawId is int anchorId ? tree.Rows.GetValueOrDefault(anchorId) : null;
+        if (row.L != node.Left || row.R != node.Right || sort && (pointer == null || sibling == null ||
+            pointer.L != drop!.Left || pointer.R != drop.Right || sibling.L != anchor!.Left || sibling.R != anchor.Right))
+        {
+            ReloadTree();
+            _message = "Положение узлов изменилось. Проверьте обновлённое дерево.";
+            return false;
+        }
+        var editor = _card;
+        var version = editor?.Revision;
+        await Guard(async ct =>
+        {
+            var change = new BudgetLineChange(sort ? BudgetLineAction.Reorder : BudgetLineAction.Move, row,
+                sort ? sibling : destination, row.Name) { DropTarget = pointer, Anchor = sibling, After = after };
+            await Data.Change(CurrentUser!.Id, null, change, ct);
+            if (!ct.IsCancellationRequested)
+            {
+                if (editor == _card && version == editor?.Revision && !Locked) { _current = null; _card = null; }
+                else _message = "Перемещение выполнено. Ввод сохранён, проверьте карточку.";
+                ReloadTree();
+                if (destination != null && !sort) tree.Expand(destination.Id);
+            }
+        });
+        return false;
+    }
+
+    private async Task Locate(int id)
+    {
+        if (Picker)
+        {
+            var item = (await Data.Read(CurrentUser!.Id, _entry!.RootId, BudgetLineRead.Selected, _source.Token, ids: [id])).Single();
+            await Deliver([item.Choice]);
+        }
+        else
+        {
+            var url = Nav.ToAbsoluteUri(_entry!.Address("search.aspx", "id", id)).AbsoluteUri;
+            if (!_standalone) Nav.NavigateTo(url, forceLoad: true);
+            else if (!await Windows.OpenAsync(url, "budgetline-search-" + id)) _message = "Браузер заблокировал дерево.";
+        }
+    }
+
+    private async Task AfterSave(int id, bool close)
+    {
+        if (_source.IsCancellationRequested || Nav.Uri != _address) return;
+        if (_standalone)
+        {
+            if (_deliveryPending) return;
+            var token = _source.Token;
+            var sender = _card;
+            var generation = _cardGeneration;
+            _deliveryPending = true;
+            bool notified;
+            try { notified = await JS.InvokeAsync<bool>("budgetLineWindow.notify", id); }
+            catch (JSException) { notified = false; }
+            finally { if (!token.IsCancellationRequested) _deliveryPending = false; }
+            if (token.IsCancellationRequested || Nav.Uri != _address || sender != _card || generation != _cardGeneration) return;
+            if (!notified)
+            {
+                _message = "Статья сохранена. Не удалось обновить исходное окно.";
+                _notifyId = id; _notifyClose = close;
+                await InvokeAsync(StateHasChanged);
+                return;
+            }
+            _notifyId = null;
+            if (close) { await JS.InvokeVoidAsync("budgetLineWindow.close"); return; }
+            if (_entry!.Action != BudgetLineAction.Edit)
+            {
+                Nav.NavigateTo(Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+                    { ["id"] = id, ["parentId"] = null, ["copyID"] = null }), replace: true);
+                return;
+            }
+        }
+        await Refresh();
+    }
+
+    /// <summary>Получатель адресного обновления дерева отдельного окна.</summary>
+    public sealed class Owner(Home page, CancellationToken token)
+    {
+        /// <summary>Одноразовый ключ привязки.</summary>
+        public string Key { get; } = Guid.NewGuid().ToString("N");
+        /// <summary>Перечитывает дерево только при действующем вызове.</summary>
+        [JSInvokable]
+        public async Task<bool> RefreshFromChildAsync()
+        {
+            var accepted = false;
+            await page.InvokeAsync(async () =>
+            {
+                if (token.IsCancellationRequested || page.Busy) return;
+                if (page.Locked) { page._message = "Данные изменились в другом окне. Ввод сохранён."; page.StateHasChanged(); return; }
+                await page.Guard(async ct =>
+                {
+                    await page.Refresh();
+                    accepted = !ct.IsCancellationRequested && !token.IsCancellationRequested && !page.Locked;
+                });
+            });
+            return accepted;
+        }
+    }
+
+    private async Task Release()
+    {
+        var old = _windows.Values.ToArray();
+        _windows.Clear();
+        foreach (var item in old)
+        {
+            try { await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh", item.Value.Key); }
+            catch (Exception e) when (e is JSException or OperationCanceledException or InvalidOperationException) { }
+            finally { item.Dispose(); }
+        }
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        _source.Cancel();
+        await Release();
+        _source.Dispose();
+    }
+}

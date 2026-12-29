@@ -1,0 +1,239 @@
+@inject BudgetLineDirectory Data
+@inject IDialogService Dialogs
+@implements IDisposable
+
+<ClayEntityForm Loading="_busy" Changed="@(!New ? new ClayChangeInfo(Row.ChangedBy, null, Row.ChangedAt) : null)">
+    <Toolbar>
+        <ClayEditorToolbar Embedded="Embedded" Modified="Modified" IsNew="New" Revision="_revision"
+                           SaveBlocked="@(!Writable || _busy || _unknown || _invalidParent)"
+                           OnCommit="Save" OnReload="Reset" OnRefreshNotifications="Validate"
+                           OnEditorCancel="Cancel">
+            <BeforeOk>
+                @if (!Embedded && !New)
+                {
+                    <ClayToolbarButton Options="_locate" Disabled="@(_busy || Modified)" OnClick="@(() => Locate.InvokeAsync(Row.Id))" />
+                }
+            </BeforeOk>
+            <BeforeRefresh>
+                @if (!Embedded && !New && Entry.Mode == 0)
+                {
+                    @if (Rights.Create)
+                    {
+                        <ClayToolbarButton Options="_child" Disabled="@(_busy || Modified)" OnClick="@(() => Command(BudgetLineAction.Create, Row.Id))" />
+                        <ClayToolbarButton Options="_copy" Disabled="@(_busy || Modified)" OnClick="@(() => Command(BudgetLineAction.Copy, Row.Id))" />
+                    }
+                    @if (Rights.Delete)
+                    {
+                        <ClayToolbarButton Options="_delete" Disabled="@(_busy || Modified)" OnClick="@(() => Command(BudgetLineAction.Delete, Row.Id))" />
+                    }
+                }
+            </BeforeRefresh>
+        </ClayEditorToolbar>
+    </Toolbar>
+    <ChildContent>
+        <ClayEditorFocusScope Label="Статья бюджета" Ready="@_loaded" FocusOnReady="@(!Embedded && Writable)" AdvanceOnEnter="true">
+            <div class="d-flex flex-column gap-2">
+                <MudText Typo="Typo.h6">@(New ? "Новая статья бюджета" : $"Статья бюджета №{Row.Id}")</MudText>
+                @if (_issue != null) { <ClayAlert Severity="Severity.Warning" Message="@_issue" /> }
+                @if (_loaded)
+                {
+                    <ClayText Options="_nameOptions" Value="@_name" ValueChanged="ChangeName" />
+                    @if (Writable)
+                    {
+                        <ClaySelect TItem="BudgetLine" TValue="int?" @key="_parents" DataSource="_parents"
+                                    Options="_parentOptions" Value="_parent" ValueChanged="ChangeParent"
+                                    Cleared="ClearParent" SelectedItemChanged="AcceptParent"
+                                    ValueSelector="@(p => (int?)p.Id)" TextSelector="@(p => p.Name)" />
+                    }
+                    else { <MudText>Родитель: @_parentName</MudText> }
+                    <MudText>@(_path.Length == 0 ? _name : _path + " / " + _name)</MudText>
+                    @if (!Writable) { <MudText>Только просмотр</MudText> }
+                }
+            </div>
+        </ClayEditorFocusScope>
+    </ChildContent>
+</ClayEntityForm>
+
+@code {
+    /// <summary>Исходный снимок статьи или образца для новой карточки.</summary>
+    [Parameter, EditorRequired] public BudgetLine Row { get; set; } = null!;
+    /// <summary>Код текущего сотрудника, полученный сервером.</summary>
+    [Parameter] public int Actor { get; set; }
+    /// <summary>Параметры адреса и области.</summary>
+    [Parameter, EditorRequired] public BudgetLineEntry Entry { get; set; } = null!;
+    /// <summary>Снимок прав SQL.</summary>
+    [Parameter, EditorRequired] public BudgetLineRights Rights { get; set; } = null!;
+    /// <summary>Режим правой панели.</summary>
+    [Parameter] public bool Embedded { get; set; }
+    /// <summary>Операции отдельного окна.</summary>
+    [Parameter, EditorRequired] public Func<BudgetLineAction, int, Task> Command { get; set; } = null!;
+    /// <summary>Подтверждённое сохранение с кодом записи.</summary>
+    [Parameter, EditorRequired] public Func<int, bool, Task> Saved { get; set; } = null!;
+    /// <summary>Переход к статье в дереве.</summary>
+    [Parameter] public EventCallback<int> Locate { get; set; }
+    /// <summary>Полное перечитывание.</summary>
+    [Parameter] public EventCallback Reload { get; set; }
+    /// <summary>Закрытие без записи.</summary>
+    [Parameter] public EventCallback Close { get; set; }
+    /// <summary>Блокировка дерева при изменении ввода.</summary>
+    [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+
+    private readonly CancellationTokenSource _life = new();
+    private readonly ClayToolbarButtonOptions _locate = new() { Text = "Найти в дереве", Icon = Icons.Material.Filled.AccountTree };
+    private readonly ClayToolbarButtonOptions _child = new() { Text = "Добавить дочерний", Icon = Icons.Material.Filled.Add };
+    private readonly ClayToolbarButtonOptions _copy = new() { Text = "Копировать", Icon = Icons.Material.Filled.ContentCopy };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
+    private readonly ClayTextOptions _nameOptions = new() { Label = "Статья бюджета", MaxLength = 50, Required = true };
+    private readonly ClaySelectOptions _parentOptions = new() { Label = "Родитель", Clearable = true };
+    private BudgetLineParentSource _parents = null!;
+    private string _name = "", _parentName = "", _path = "";
+    private string? _issue;
+    private int? _parent;
+    private int _revision;
+    private bool _busy, _loaded, _invalidParent, _unknown, _committed;
+    private bool New => Entry.Action is BudgetLineAction.Create or BudgetLineAction.Copy;
+    private bool Writable => Entry.Mode == 0 && (New ? Rights.Create : Rights.Edit) && !_unknown;
+    /// <summary>Поколение ввода для защиты от поздних ответов.</summary>
+    public int Revision => _revision;
+    /// <summary>Фактические изменения, включая ещё не принятый ввод.</summary>
+    public bool Modified => !_committed && (_invalidParent || _name != Row.Name || _parent != Row.Parent ||
+        New && !string.IsNullOrWhiteSpace(_name));
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        _name = Row.Name;
+        _parent = Row.Parent;
+        _nameOptions.ReadOnly = !Writable;
+        _parentOptions.Clearable = !Entry.RootId.HasValue;
+        _parents = new(Data, Actor, Entry.RootId, New ? 0 : Row.Id);
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await PathAsync(); _loaded = true; }
+        catch (SqlException) { }
+        catch (FormatException) { _issue = "Путь статьи недоступен."; }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task PathAsync()
+    {
+        var generation = _revision;
+        var rows = _parent is int id && (Row.VisibleParent != null || New || _parent != Row.Parent)
+            ? await Data.Read(Actor, Entry.RootId, BudgetLineRead.Path, _life.Token, ids: [id]) : [];
+        if (_life.IsCancellationRequested || generation != _revision) return;
+        _parentName = rows.LastOrDefault()?.Name ?? (_parent == null ? "Корень справочника" : "Вне текущей области");
+        _path = string.Join(" / ", rows.Select(x => x.Name));
+    }
+
+    private async Task ChangeName(string? value)
+    {
+        if (_busy || !Writable) return;
+        _name = value ?? "";
+        _revision++;
+        _issue = null;
+        await DirtyChanged.InvokeAsync(Modified);
+    }
+
+    private async Task ChangeParent(int? id)
+    {
+        if (_busy || !Writable) return;
+        _parent = id;
+        _invalidParent = id == null && Entry.RootId.HasValue;
+        _revision++;
+        await DirtyChanged.InvokeAsync(Modified);
+    }
+
+    private Task ClearParent() => SetParent(null);
+    private Task AcceptParent(BudgetLine? row) => row == null ? Task.CompletedTask : SetParent(row.Id);
+    private async Task SetParent(int? id)
+    {
+        if (_busy || !Writable) return;
+        _parent = id;
+        _invalidParent = id == null && Entry.RootId.HasValue;
+        _revision++;
+        await DirtyChanged.InvokeAsync(Modified);
+        try { await PathAsync(); }
+        catch (SqlException) { _invalidParent = true; }
+        catch (FormatException ex) { _invalidParent = true; _issue = ex.Message; }
+    }
+
+    private void Validate() => _issue = string.IsNullOrWhiteSpace(_name) ? "Введите статью бюджета." :
+        _invalidParent ? "Выберите родителя из списка или очистите поле." : null;
+
+    private async Task Save(bool close)
+    {
+        if (!Writable || _busy || !_loaded || !Modified) return;
+        Validate();
+        if (_issue != null) return;
+        _busy = true;
+        var token = _life.Token;
+        var submitted = false;
+        try
+        {
+            var name = _name.Trim();
+            if (name.Length > 50) throw new FormatException("Название должно содержать не более 50 символов.");
+            var target = _parent is int id
+                ? (await Data.Read(Actor, Entry.RootId, BudgetLineRead.Selected, token, ids: [id])).Single() : null;
+            var change = new BudgetLineChange(Entry.Action, Entry.Action == BudgetLineAction.Create ? null : Row, target, name);
+            token.ThrowIfCancellationRequested();
+            submitted = true;
+            var saved = await Data.Change(Actor, Entry.RootId, change, token);
+            if (token.IsCancellationRequested) return;
+            _unknown = _committed = true;
+            await DirtyChanged.InvokeAsync(false);
+            await Saved(saved, close);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is FormatException or UnauthorizedAccessException) { _issue = ex.Message; }
+        catch (SqlException) { _unknown = submitted; }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        { _unknown = submitted; _issue = "Проверьте результат операции перед повтором."; }
+        finally { _busy = false; }
+    }
+
+    private async Task Reset()
+    {
+        if (_busy) return;
+        if (_unknown && New) { _issue = "Сначала проверьте результат создания в дереве."; return; }
+        if (New)
+        {
+            _name = Row.Name;
+            _parent = Row.Parent;
+            _revision++;
+            _committed = false;
+            await DirtyChanged.InvokeAsync(Modified);
+            await PathAsync();
+            return;
+        }
+        await DirtyChanged.InvokeAsync(false);
+        await Reload.InvokeAsync();
+    }
+
+    /// <summary>Дожидается решения пользователя перед сменой узла.</summary>
+    public async Task<bool> Leave()
+    {
+        if (_busy) return false;
+        if (!Modified) return true;
+        var revision = _revision;
+        var dialog = await Dialogs.ShowExAsync<ClayEditorCancelDialog>("Несохранённые изменения",
+            new DialogParameters { [nameof(ClayEditorCancelDialog.AllowReset)] = !_unknown },
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+        var result = await dialog.Result;
+        if (_life.IsCancellationRequested || revision != _revision ||
+            result is not { Canceled: false, Data: ClayEditorCancelChoice choice }) return false;
+        if (choice == ClayEditorCancelChoice.ResetAndStay) await Reset();
+        return choice == ClayEditorCancelChoice.CloseWithoutSaving;
+    }
+
+    private async Task Cancel()
+    {
+        if (await Leave()) { await DirtyChanged.InvokeAsync(false); await Close.InvokeAsync(); }
+    }
+
+    /// <inheritdoc />
+    public void Dispose() { _life.Cancel(); _life.Dispose(); }
+}
