@@ -32,8 +32,6 @@ internal sealed class BudgetLineTree(BudgetLineDirectory data, int actor, Budget
         initial.SelectedIds = selected.HasValue ? [selected.Value.ToString(CultureInfo.InvariantCulture)] : [];
     }
 
-    internal void Expand(int id) => initial.ExpandedIds?.Add(id.ToString(CultureInfo.InvariantCulture));
-
     internal static ClayTreeState Parse(string? state)
     {
         var result = new ClayTreeState();
@@ -178,8 +176,12 @@ internal sealed class BudgetLineTree(BudgetLineDirectory data, int actor, Budget
     public async Task SaveAsync(string treeId, ClayTreeState state, CancellationToken ct = default)
     {
         if (readOnly || entry.Mode != 0 || entry.Id != 0 || entry.Selected.Length != 0 || entry.RootId.HasValue ||
-            Failed || Count != null || Loading || lifetime.IsCancellationRequested || expanded() is not { } open) return;
+            Failed || Count != null || Loading || lifetime.IsCancellationRequested) return;
+        var open = state.ExpandedIds ?? expanded();
+        if (open == null) return;
         state.ExpandedIds = [.. open];
+        initial.ExpandedIds = [.. open];
+        initial.SelectedIds = [.. state.SelectedIds];
         var value = Encode(state);
         await _writes.WaitAsync(ct);
         try
@@ -188,6 +190,7 @@ internal sealed class BudgetLineTree(BudgetLineDirectory data, int actor, Budget
             await data.SaveState(actor, entry.Clid, value);
             _last = value;
         }
+        catch (Microsoft.Data.SqlClient.SqlException) { /* Настройки не меняют исход бизнес-операции. */ }
         finally { _writes.Release(); }
     }
 }
